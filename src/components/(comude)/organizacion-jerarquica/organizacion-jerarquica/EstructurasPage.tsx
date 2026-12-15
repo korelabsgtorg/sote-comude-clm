@@ -1,14 +1,15 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useEffect } from "react";
 import { Building2, Map } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUserContext } from "@/components/(base)/providers/UserProvider";
 import { isSuperOrAdminRole } from "@/components/(base)/dashboard/modules";
 import { OrganizacionJerarquica } from "./OrganizacionJerarquica";
 import { OrganizacionTerritorial } from "../organizacion-territorial/OrganizacionTerritorial";
+import { usePrefetchEstructuraTerritorial } from "../organizacion-territorial/lib/hooks";
+import { usePrefetchPersonasParaAsignar } from "./lib/hooks";
 
 type TipoEstructura = "organizacional" | "territorial";
 
@@ -34,7 +35,7 @@ const OPCIONES: {
   },
   {
     id: "territorial",
-    label: "Cocodes y Territorio",
+    label: "COCODEs y Territorio",
     desc: "Mapa geográfico · Microrregiones, Aldeas y Caseríos",
     icon: Map,
     color:
@@ -49,14 +50,26 @@ export function EstructurasPage() {
   const router = useRouter();
   const { effectiveRole } = useUserContext();
   const [activa, setActiva] = useState<TipoEstructura>("organizacional");
+  const isAllowed = isSuperOrAdminRole(effectiveRole);
+  const prefetchTerritorial = usePrefetchEstructuraTerritorial();
+  const prefetchPersonas = usePrefetchPersonasParaAsignar();
 
   useEffect(() => {
-    if (!isSuperOrAdminRole(effectiveRole)) {
+    if (!isAllowed) {
       router.replace("/comude");
+      return;
     }
-  }, [effectiveRole, router]);
 
-  if (!isSuperOrAdminRole(effectiveRole)) return null;
+    // Dar prioridad a la pestaña inicial y precargar en segundo plano el resto
+    const timer = window.setTimeout(() => {
+      prefetchTerritorial();
+      prefetchPersonas();
+    }, 600);
+
+    return () => window.clearTimeout(timer);
+  }, [isAllowed, router, prefetchTerritorial, prefetchPersonas]);
+
+  if (!isAllowed) return null;
 
   return (
     <div className="relative w-full min-h-0 px-0 pt-2 pb-12 md:min-h-[calc(100vh-4rem)] md:px-8 md:pt-6 md:pb-16 lg:px-12">
@@ -89,6 +102,8 @@ export function EstructurasPage() {
                   type="button"
                   id={`selector-estructura-${op.id}`}
                   onClick={() => setActiva(op.id)}
+                  onMouseEnter={op.id === "territorial" ? prefetchTerritorial : undefined}
+                  onFocus={op.id === "territorial" ? prefetchTerritorial : undefined}
                   className={cn(
                     "relative flex flex-1 cursor-pointer items-center gap-3 rounded-2xl border-2 px-5 py-3.5 text-left transition-all duration-200",
                     isActive ? op.colorActive : op.color,

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "react-toastify";
 import {
   Layers,
@@ -16,7 +16,10 @@ import {
   useEstructuraTerritorial,
   useEliminarComunidad,
 } from "./lib/hooks";
-import { useAsignarPersonaAPuesto } from "../organizacion-jerarquica/lib/hooks";
+import {
+  useAsignarPersonaAPuesto,
+  usePrefetchPersonasParaAsignar,
+} from "../organizacion-jerarquica/lib/hooks";
 import { confirmarDesasignarPersona } from "../organizacion-jerarquica/lib/swal";
 import {
   OrganizacionTerritorialTree,
@@ -65,6 +68,13 @@ export function OrganizacionTerritorial() {
   const { effectiveRole } = useUserContext();
   const { data, isLoading, isError } = useEstructuraTerritorial();
   const eliminar = useEliminarComunidad();
+  const prefetchPersonas = usePrefetchPersonasParaAsignar();
+
+  useEffect(() => {
+    if (!isLoading && !isError) {
+      prefetchPersonas();
+    }
+  }, [isLoading, isError, prefetchPersonas]);
 
   const [organigramaOpen, setOrganigramaOpen] = useState(false);
 
@@ -221,7 +231,7 @@ export function OrganizacionTerritorial() {
                 COMUDE
               </p>
               <h1 className="text-2xl font-black tracking-tight text-foreground md:text-4xl">
-                Cocodes y Territorio
+                COCODEs y Territorio
               </h1>
               <p className="text-sm md:text-base text-muted-foreground max-w-3xl">
                 Mapa geográfico del municipio · Gestión de Microrregiones, Aldeas y Caseríos.

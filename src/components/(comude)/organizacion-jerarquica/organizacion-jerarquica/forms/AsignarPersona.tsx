@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useMemo, useState } from "react";
+import { Briefcase, Check, Loader2, Search, X } from "lucide-react";
 import { toast } from "react-toastify";
 import { cn } from "@/lib/utils";
 import {
@@ -13,7 +13,6 @@ import {
   EstructuraFormShell,
   FormFooter,
   FormInput,
-  FormLabel,
   FormSubmitButton,
   modalActionMessage,
 } from "./EstructuraFormShell";
@@ -39,115 +38,130 @@ function PersonaSearchField({
   onClear: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
 
-  const selected = personas.find((p) => p.id === profileId) ?? null;
-
-  useEffect(() => {
-    if (!profileId) return;
-    const persona = personas.find((p) => p.id === profileId);
-    if (persona) setQuery(persona.nombre);
-  }, [profileId, personas]);
-
-  useEffect(() => {
-    const handlePointerDown = (e: PointerEvent) => {
-      if (!containerRef.current?.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener("pointerdown", handlePointerDown);
-    return () => document.removeEventListener("pointerdown", handlePointerDown);
-  }, []);
+  const selected = useMemo(
+    () => personas.find((p) => p.id === profileId) ?? null,
+    [personas, profileId],
+  );
 
   const filtered = useMemo(() => {
     const term = normalizeSearchText(query.trim());
-    if (term.length < 1) return personas.slice(0, 8);
-    return personas
-      .filter(
-        (p) =>
-          normalizeSearchText(p.nombre).includes(term) ||
-          (p.email ? normalizeSearchText(p.email).includes(term) : false),
-      )
-      .slice(0, 8);
+    if (term.length < 1) return personas;
+    return personas.filter(
+      (p) =>
+        normalizeSearchText(p.nombre).includes(term) ||
+        (p.email ? normalizeSearchText(p.email).includes(term) : false),
+    );
   }, [personas, query]);
 
-  const handleChange = (value: string) => {
-    setQuery(value);
-    setOpen(true);
-    if (selected && value !== selected.nombre) {
-      onClear();
-    }
-  };
-
   return (
-    <div ref={containerRef} className="relative min-h-56 space-y-2">
-      <FormLabel htmlFor="persona-puesto">Persona</FormLabel>
-      <FormInput
-        id="persona-puesto"
-        value={query}
-        onChange={(e) => handleChange(e.target.value)}
-        onFocus={() => setOpen(true)}
-        onClick={() => setOpen(true)}
-        autoComplete="off"
-      />
-      {profileId && (
-        <button
-          type="button"
-          onClick={() => {
-            onClear();
-            setQuery("");
-            setOpen(false);
-          }}
-          className="cursor-pointer text-xs font-semibold text-celeste-trifinio hover:underline"
-        >
-          Quitar asignación
-        </button>
-      )}
-      {open && (
-        <ul className="mt-1 max-h-52 w-full overflow-y-auto rounded-lg border-2 border-celeste-trifinio/40 bg-zinc-100 shadow-md dark:bg-zinc-800">
-          {filtered.length === 0 ? (
-            <li className="px-3 py-2 text-sm text-muted-foreground">
-              Sin coincidencias
-            </li>
-          ) : (
-            filtered.map((persona) => {
+    <div className="space-y-2">
+      {/* Barra de búsqueda siempre activa */}
+      <div className="relative">
+        <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+        <FormInput
+          id="persona-puesto"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Buscar por nombre o correo..."
+          autoComplete="off"
+          autoFocus
+          className="h-9 pl-9 pr-9"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => setQuery("")}
+            aria-label="Limpiar búsqueda"
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          >
+            <X className="size-3.5" />
+          </button>
+        )}
+      </div>
+
+      {/* Barra compacta de conteo y limpieza de selección (sin duplicar el nombre) */}
+      <div className="flex h-6 items-center justify-between px-1 text-xs">
+        <span className="text-muted-foreground">
+          {filtered.length}{" "}
+          {filtered.length === 1 ? "persona" : "personas"}
+        </span>
+        {selected && (
+          <button
+            type="button"
+            onClick={onClear}
+            className="cursor-pointer font-semibold text-celeste-trifinio transition-colors hover:text-destructive"
+          >
+            Quitar selección
+          </button>
+        )}
+      </div>
+
+      {/* Lista con altura fija para que el modal no cambie de tamaño al filtrar */}
+      <div className="h-64 overflow-y-auto rounded-xl border border-border/60 bg-zinc-50/70 dark:bg-zinc-900/50">
+        {filtered.length === 0 ? (
+          <div className="flex h-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
+            Sin coincidencias para &ldquo;{query.trim()}&rdquo;
+          </div>
+        ) : (
+          <ul className="divide-y divide-border/40">
+            {filtered.map((persona) => {
+              const isSelected = profileId === persona.id;
               const ocupadoEnOtro =
                 persona.puesto_id &&
                 persona.puesto_id !== puestoId &&
                 persona.puesto_nombre;
+
               return (
                 <li key={persona.id}>
                   <button
                     type="button"
+                    onClick={() => (isSelected ? onClear() : onSelect(persona))}
                     className={cn(
-                      "flex w-full cursor-pointer flex-col gap-0.5 px-3 py-2 text-left text-sm transition-colors hover:bg-celeste-trifinio/10",
-                      profileId === persona.id && "bg-celeste-trifinio/15",
+                      "flex w-full cursor-pointer items-center justify-between gap-3 px-3 py-2 text-left transition-colors hover:bg-celeste-trifinio/10",
+                      isSelected && "bg-celeste-trifinio/12",
                     )}
-                    onClick={() => {
-                      onSelect(persona);
-                      setQuery(persona.nombre);
-                      setOpen(false);
-                    }}
                   >
-                    <span className="font-semibold text-foreground">
-                      {persona.nombre}
-                    </span>
-                    {(persona.email || ocupadoEnOtro) && (
-                      <span className="text-xs text-muted-foreground">
-                        {[persona.email, ocupadoEnOtro ? persona.puesto_nombre : null]
-                          .filter(Boolean)
-                          .join(" · ")}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-semibold text-foreground">
+                        {persona.nombre}
+                      </p>
+                      {(persona.email || ocupadoEnOtro) && (
+                        <p className="mt-0.5 truncate text-[11px] text-muted-foreground">
+                          {[
+                            persona.email,
+                            ocupadoEnOtro ? persona.puesto_nombre : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2">
+                      {ocupadoEnOtro && !isSelected && (
+                        <span className="hidden max-w-28 truncate rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground sm:inline-block">
+                          En otro puesto
+                        </span>
+                      )}
+                      <span
+                        className={cn(
+                          "flex size-5 items-center justify-center rounded-full border transition-colors",
+                          isSelected
+                            ? "border-celeste-trifinio bg-celeste-trifinio text-white"
+                            : "border-border/70 bg-background/60 text-transparent",
+                        )}
+                      >
+                        <Check className="size-3" strokeWidth={3} />
                       </span>
-                    )}
+                    </div>
                   </button>
                 </li>
               );
-            })
-          )}
-        </ul>
-      )}
-
+            })}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }
@@ -163,11 +177,14 @@ function AsignarPersonaBody({
 }) {
   const { data, isLoading, isError } = usePersonasParaAsignar(puestoId, true);
   const asignar = useAsignarPersonaAPuesto();
-  const [profileId, setProfileId] = useState<string | null>(null);
+  const [selectedOverride, setSelectedOverride] = useState<
+    string | null | undefined
+  >(undefined);
 
-  useEffect(() => {
-    setProfileId(data?.titularActualId ?? null);
-  }, [data?.titularActualId, puestoId]);
+  const profileId =
+    selectedOverride !== undefined
+      ? selectedOverride
+      : (data?.titularActualId ?? null);
 
   const guardando = asignar.isPending;
 
@@ -201,21 +218,24 @@ function AsignarPersonaBody({
   };
 
   return (
-    <form onSubmit={handleSubmit} className="flex min-h-[22rem] flex-col space-y-4">
-      <p className="text-sm text-muted-foreground">
-        Puesto:{" "}
-        <span className="font-semibold text-foreground">{puestoNombre}</span>
-      </p>
+    <form onSubmit={handleSubmit} className="flex flex-col space-y-2">
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Briefcase className="size-3.5 shrink-0 text-celeste-trifinio" />
+        <span>Puesto:</span>
+        <span className="truncate font-semibold text-foreground">
+          {puestoNombre}
+        </span>
+      </div>
 
       {isLoading && (
-        <div className="flex items-center justify-center gap-2 py-8 text-sm text-muted-foreground">
+        <div className="flex items-center justify-center gap-2 py-12 text-sm text-muted-foreground">
           <Loader2 className="size-4 animate-spin text-celeste-trifinio" />
           Cargando usuarios...
         </div>
       )}
 
       {!isLoading && isError && (
-        <p className="text-sm font-semibold text-destructive">
+        <p className="py-4 text-sm font-semibold text-destructive">
           No se pudieron cargar los usuarios.
         </p>
       )}
@@ -225,12 +245,12 @@ function AsignarPersonaBody({
           personas={data.personas}
           puestoId={puestoId}
           profileId={profileId}
-          onSelect={(persona) => setProfileId(persona.id)}
-          onClear={() => setProfileId(null)}
+          onSelect={(persona) => setSelectedOverride(persona.id)}
+          onClear={() => setSelectedOverride(null)}
         />
       )}
 
-      <FormFooter>
+      <FormFooter className="mt-1">
         <FormSubmitButton disabled={guardando || isLoading}>
           {guardando ? (
             <>
@@ -265,6 +285,8 @@ export function AsignarPersonaPuesto({
       onClose={onClose}
       title="Asignar persona"
       subtitle="Puesto"
+      className="p-0 sm:p-0"
+      contentClassName="px-3.5 pt-2 pb-3"
     >
       {open && puestoId ? (
         <AsignarPersonaBody

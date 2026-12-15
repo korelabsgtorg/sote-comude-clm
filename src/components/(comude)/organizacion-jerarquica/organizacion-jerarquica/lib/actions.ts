@@ -27,8 +27,8 @@ type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
 type ActionResult = { success: boolean; error: string | null };
 
 async function requireAdmin(): Promise<
-  | { supabase: SupabaseServerClient; error: null }
-  | { supabase: null; error: string }
+  | { supabase: SupabaseServerClient; userId: string; error: null }
+  | { supabase: null; userId: null; error: string }
 > {
   const supabase = await createClient();
   const {
@@ -36,16 +36,16 @@ async function requireAdmin(): Promise<
   } = await supabase.auth.getUser();
 
   if (!user) {
-    return { supabase: null, error: "UNAUTHORIZED" };
+    return { supabase: null, userId: null, error: "UNAUTHORIZED" };
   }
 
   const role = (user.user_metadata?.rol || user.role || "user") as string;
 
   if (!isSuperOrAdminRole(role)) {
-    return { supabase: null, error: "FORBIDDEN" };
+    return { supabase: null, userId: null, error: "FORBIDDEN" };
   }
 
-  return { supabase, error: null };
+  return { supabase, userId: user.id, error: null };
 }
 
 async function requireUserConMunicipio(): Promise<
@@ -83,23 +83,20 @@ async function requireAdminConMunicipio(): Promise<
   | { supabase: SupabaseServerClient; municipioId: number; error: null }
   | { supabase: null; municipioId: null; error: string }
 > {
-  const { supabase, error } = await requireAdmin();
-  if (error || !supabase) return { supabase: null, municipioId: null, error };
+  const { supabase, userId, error } = await requireAdmin();
+  if (error || !supabase || !userId) {
+    return { supabase: null, municipioId: null, error: error ?? "UNAUTHORIZED" };
+  }
 
   const cookie = await getGlobalMunicipioCookie();
   if (cookie?.id) {
     return { supabase, municipioId: cookie.id, error: null };
   }
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return { supabase: null, municipioId: null, error: "UNAUTHORIZED" };
-
   const { data: profile } = await supabase
     .from("profiles")
     .select("municipio_id")
-    .eq("id", user.id)
+    .eq("id", userId)
     .maybeSingle();
 
   if (!profile?.municipio_id) {
@@ -565,35 +562,16 @@ function construirArbol(
   return { ...ESTRUCTURA_VACIA, hijos: raices };
 }
 
-async function cargarPuestosConJefaturas(
-  supabase: SupabaseServerClient,
-  municipioId: number,
-  departamentosDataPreloaded?: Record<string, unknown>[],
-): Promise<PuestoRecord[]> {
-  const [puestosRes, asignacionesRes, departamentosRes] = await Promise.all([
-    listarPuestos(supabase, municipioId),
-    listarPuestoJefaturas(supabase),
-    departamentosDataPreloaded
-      ? Promise.resolve({ data: departamentosDataPreloaded, error: null })
-      : listarDepartamentos(supabase, municipioId),
-  ]);
-
-  if (puestosRes.error) return [];
-
+function armarPuestosConJefaturas(
+  rawPuestos: Record<string, unknown>[],
+  asignaciones: PuestoJefaturaRow[],
+  departamentos: DepartamentoRecord[],
+): PuestoRecord[] {
   const departamentosPorId = new Map(
-    (departamentosRes.data ?? []).map((row) => {
-      const dep = normalizarDepartamento(row as Record<string, unknown>);
-      return [dep.id, { nombre: dep.nombre, activo: dep.activo }];
-    }),
+    departamentos.map((dep) => [dep.id, { nombre: dep.nombre, activo: dep.activo }]),
   );
 
-  const puestosRows = (puestosRes.data ?? []).map((row) =>
-    normalizarPuesto(row as Record<string, unknown>, [], []),
-  );
-
-  const asignaciones = asignacionesRes.error
-    ? []
-    : ((asignacionesRes.data ?? []) as PuestoJefaturaRow[]);
+  const puestosRows = rawPuestos.map((row) => normalizarPuesto(row, [], []));
   const { idsPorPuesto, nombresPorPuesto } = agruparJefaturasPorPuesto(
     asignaciones,
     departamentosPorId,
@@ -613,6 +591,35 @@ async function cargarPuestosConJefaturas(
       idsPorPuesto.get(puesto.id) ?? [],
       nombresPorPuesto.get(puesto.id) ?? [],
     ),
+  );
+}
+
+async function cargarPuestosConJefaturas(
+  supabase: SupabaseServerClient,
+  municipioId: number,
+  departamentosDataPreloaded?: Record<string, unknown>[],
+): Promise<PuestoRecord[]> {
+  const [puestosRes, asignacionesRes, departamentosRes] = await Promise.all([
+    listarPuestos(supabase, municipioId),
+    listarPuestoJefaturas(supabase),
+    departamentosDataPreloaded
+      ? Promise.resolve({ data: departamentosDataPreloaded, error: null })
+      : listarDepartamentos(supabase, municipioId),
+  ]);
+
+  if (puestosRes.error) return [];
+
+  const departamentos = (departamentosRes.data ?? []).map((row) =>
+    normalizarDepartamento(row as Record<string, unknown>),
+  );
+  const asignaciones = asignacionesRes.error
+    ? []
+    : ((asignacionesRes.data ?? []) as PuestoJefaturaRow[]);
+
+  return armarPuestosConJefaturas(
+    (puestosRes.data ?? []) as Record<string, unknown>[],
+    asignaciones,
+    departamentos,
   );
 }
 
@@ -665,7 +672,7 @@ async function listarTitularesPorPuesto(
   return map;
 }
 
-export async function getPersonasParaAsignar(puestoId: string): Promise<{
+export async function getPersonasParaAsignar(puestoId?: string): Promise<{
   personas: ProfileOpcion[];
   titularActualId: string | null;
   error: string | null;
@@ -676,16 +683,21 @@ export async function getPersonasParaAsignar(puestoId: string): Promise<{
       return { personas: [], titularActualId: null, error };
     }
 
-    const [profilesRes, puestos] = await Promise.all([
+    const [profilesRes, puestosRes] = await Promise.all([
       listarProfilesActivos(supabase, municipioId),
-      cargarPuestosConJefaturas(supabase, municipioId),
+      supabase
+        .from("puestos")
+        .select("id, nombre")
+        .eq("municipio_id", municipioId),
     ]);
 
     if (profilesRes.error) {
       return { personas: [], titularActualId: null, error: "LOAD_PROFILES_FAILED" };
     }
 
-    const puestosPorId = new Map(puestos.map((p) => [p.id, p.nombre]));
+    const puestosPorId = new Map(
+      (puestosRes.data ?? []).map((p) => [String(p.id), String(p.nombre ?? "")]),
+    );
     const personas = (profilesRes.data ?? []).map((row) => {
       const profile = row as ProfileTitularRow;
       const assignedPuestoId = profile.puesto_id;
@@ -700,8 +712,9 @@ export async function getPersonasParaAsignar(puestoId: string): Promise<{
       };
     });
 
-    const titularActualId =
-      personas.find((p) => p.puesto_id === puestoId)?.id ?? null;
+    const titularActualId = puestoId
+      ? (personas.find((p) => p.puesto_id === puestoId)?.id ?? null)
+      : null;
 
     return { personas, titularActualId, error: null };
   } catch {
@@ -753,6 +766,8 @@ export async function asignarPersonaAPuesto(
 
 export async function getEstructuraOrganizacional(): Promise<{
   data: NodoOrganizacion | null;
+  puestos?: PuestoRecord[];
+  departamentos?: DepartamentoRecord[];
   error: string | null;
 }> {
   try {
@@ -761,28 +776,31 @@ export async function getEstructuraOrganizacional(): Promise<{
       return { data: null, error };
     }
 
-    // 1. Cargar departamentos primero para reutilizarlos en cargarPuestosConJefaturas
-    const [departamentosRes, titularesPorPuesto] = await Promise.all([
-      listarDepartamentos(supabase, municipioId),
-      listarTitularesPorPuesto(supabase, municipioId),
-    ]);
+    // Cargar todo en una sola oleada paralela
+    const [departamentosRes, puestosRes, asignacionesRes, titularesPorPuesto] =
+      await Promise.all([
+        listarDepartamentos(supabase, municipioId),
+        listarPuestos(supabase, municipioId),
+        listarPuestoJefaturas(supabase),
+        listarTitularesPorPuesto(supabase, municipioId),
+      ]);
 
     if (departamentosRes.error) {
       return { data: ESTRUCTURA_VACIA, error: "LOAD_FAILED" };
     }
 
     const rawDeptos = (departamentosRes.data ?? []) as Record<string, unknown>[];
-
-    // 2. Cargar puestos reutilizando los departamentos ya obtenidos
-    const puestos = await cargarPuestosConJefaturas(
-      supabase,
-      municipioId,
-      rawDeptos,
-    );
-
-    const departamentos = rawDeptos.map((row) =>
-      normalizarDepartamento(row),
-    );
+    const departamentos = rawDeptos.map((row) => normalizarDepartamento(row));
+    const asignaciones = asignacionesRes.error
+      ? []
+      : ((asignacionesRes.data ?? []) as PuestoJefaturaRow[]);
+    const puestos = puestosRes.error
+      ? []
+      : armarPuestosConJefaturas(
+          (puestosRes.data ?? []) as Record<string, unknown>[],
+          asignaciones,
+          departamentos,
+        );
 
     // Separar los departamentos normales de los creados automáticamente por comunidades territoriales
     const deptosAdministrativos = departamentos.filter((d) => {
@@ -806,89 +824,64 @@ export async function getEstructuraOrganizacional(): Promise<{
     const depsConsolidadores = departamentos.filter((d) => d.jalar_jefes_territoriales);
     if (depsConsolidadores.length > 0 && data) {
       try {
-        const [comunidadesRes, puestosTerritorialesRes, deptosTerritorialesRes] = await Promise.all([
-          supabase
+        const deptoToComunidadMap = new Map<string, string>();
+        for (const d of departamentos) {
+          if (d.comunidad_id && String(d.comunidad_id).trim() !== "") {
+            deptoToComunidadMap.set(d.id, d.comunidad_id);
+          }
+        }
+
+        const jefesPuestoIds = new Set(asignaciones.map((j) => j.puesto_id));
+        const puestosLideres = puestos.filter(
+          (p) =>
+            p.departamento_id &&
+            deptoToComunidadMap.has(p.departamento_id) &&
+            jefesPuestoIds.has(p.id),
+        );
+
+        if (puestosLideres.length > 0) {
+          const { data: comunidadesData, error: comunidadesError } = await supabase
             .from("lug_comunidades")
             .select("id, nombre, tipo")
-            .eq("municipio_id", municipioId),
-          supabase
-            .from("puestos")
-            .select("id, nombre, departamento_id, activo, fecha, acreditaciones")
-            .eq("municipio_id", municipioId)
-            .not("departamento_id", "is", null),
-          supabase
-            .from("departamentos")
-            .select("id, comunidad_id")
-            .eq("municipio_id", municipioId)
-            .not("comunidad_id", "is", null),
-        ]);
+            .eq("municipio_id", municipioId);
 
-        if (
-          !comunidadesRes.error &&
-          comunidadesRes.data &&
-          !puestosTerritorialesRes.error &&
-          puestosTerritorialesRes.data &&
-          !deptosTerritorialesRes.error &&
-          deptosTerritorialesRes.data
-        ) {
-          const comunidadesMap = new Map(comunidadesRes.data.map((c) => [c.id, c]));
-          const deptoToComunidadMap = new Map(
-            deptosTerritorialesRes.data.map((d) => [d.id, d.comunidad_id])
+          const comunidadesMap = new Map(
+            !comunidadesError && comunidadesData
+              ? comunidadesData.map((c) => [c.id, c])
+              : [],
           );
 
-          // Obtener jefaturas de puestos territoriales
-          const puestoIdsTerritoriales = puestosTerritorialesRes.data.map((p) => p.id);
-          if (puestoIdsTerritoriales.length > 0) {
-            const { data: jefaturasTerr } = await supabase
-              .from("puesto_jefaturas")
-              .select("puesto_id, departamento_id")
-              .in("puesto_id", puestoIdsTerritoriales);
+          const nodosLideres: NodoOrganizacion[] = puestosLideres.map((p) => {
+            const comId = deptoToComunidadMap.get(p.departamento_id!);
+            const comunidad = comId ? comunidadesMap.get(comId) : null;
+            const titular = titularesPorPuesto.get(p.id);
 
-            const jefesPuestoIds = new Set((jefaturasTerr ?? []).map((j) => j.puesto_id));
-            const puestosLideres = puestosTerritorialesRes.data.filter((p) =>
-              p.departamento_id && deptoToComunidadMap.has(p.departamento_id) && jefesPuestoIds.has(p.id)
-            );
+            return {
+              id: p.id,
+              nombre: comunidad ? `${p.nombre} - ${comunidad.nombre}` : p.nombre,
+              tipo: "unidad",
+              tiene_jefaturas: true,
+              titular: titular?.nombre,
+              titular_id: titular?.id,
+              fecha: p.fecha,
+              activo: p.activo,
+              acreditaciones: p.acreditaciones ?? [],
+            };
+          });
 
-            if (puestosLideres.length > 0) {
-              const nodosLideres: NodoOrganizacion[] = puestosLideres.map((p) => {
-                const comId = deptoToComunidadMap.get(p.departamento_id!);
-                const comunidad = comId ? comunidadesMap.get(comId) : null;
-                const titular = titularesPorPuesto.get(p.id);
-                let acreditaciones: AcreditacionFile[] = [];
-                if (Array.isArray(p.acreditaciones)) {
-                  acreditaciones = p.acreditaciones as AcreditacionFile[];
-                } else if (typeof p.acreditaciones === "string") {
-                  try { acreditaciones = JSON.parse(p.acreditaciones); } catch {}
-                }
-
-                return {
-                  id: p.id,
-                  nombre: comunidad ? `${p.nombre} - ${comunidad.nombre}` : p.nombre,
-                  tipo: "unidad",
-                  tiene_jefaturas: true,
-                  titular: titular?.nombre,
-                  titular_id: titular?.id,
-                  fecha: p.fecha ? String(p.fecha).split("T")[0] : null,
-                  activo: p.activo !== false,
-                  acreditaciones,
-                };
-              });
-
-              // Inyectar en los nodos correspondientes
-              for (const depConsolidador of depsConsolidadores) {
-                const buscarYInyectar = (nodo: NodoOrganizacion): boolean => {
-                  if (nodo.id === depConsolidador.id) {
-                    nodo.hijos = [...(nodo.hijos ?? []), ...nodosLideres];
-                    return true;
-                  }
-                  for (const hijo of nodo.hijos ?? []) {
-                    if (buscarYInyectar(hijo)) return true;
-                  }
-                  return false;
-                };
-                buscarYInyectar(data);
+          // Inyectar en los nodos correspondientes
+          for (const depConsolidador of depsConsolidadores) {
+            const buscarYInyectar = (nodo: NodoOrganizacion): boolean => {
+              if (nodo.id === depConsolidador.id) {
+                nodo.hijos = [...(nodo.hijos ?? []), ...nodosLideres];
+                return true;
               }
-            }
+              for (const hijo of nodo.hijos ?? []) {
+                if (buscarYInyectar(hijo)) return true;
+              }
+              return false;
+            };
+            buscarYInyectar(data);
           }
         }
       } catch (err) {
@@ -896,7 +889,7 @@ export async function getEstructuraOrganizacional(): Promise<{
       }
     }
 
-    return { data, error: null };
+    return { data, puestos, departamentos, error: null };
   } catch {
     return { data: ESTRUCTURA_VACIA, error: null };
   }

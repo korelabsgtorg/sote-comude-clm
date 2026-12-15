@@ -4,10 +4,10 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
-  type MouseEvent,
   type ReactNode,
 } from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -101,11 +101,18 @@ const TIPO_STYLES: Record<
   },
 };
 
+type ScrollAnchor = {
+  nodeId: string;
+  viewportTop: number;
+};
+
 type ExpansionContextValue = {
   isExpanded: (id: string) => boolean;
   toggle: (id: string) => void;
   allExpanded: boolean;
   setAllExpanded: (expanded: boolean) => void;
+  focusedNodeId: string | null;
+  consumePendingRestore: () => ScrollAnchor | null;
 };
 
 const ExpansionContext = createContext<ExpansionContextValue | null>(null);
@@ -124,6 +131,34 @@ function collectExpandableIds(nodos: NodoTerritorial[]): string[] {
   return ids;
 }
 
+function containsNodeId(nodes: NodoTerritorial[], targetId: string): boolean {
+  for (const node of nodes) {
+    if (node.id === targetId) return true;
+    if (node.hijos?.length && containsNodeId(node.hijos, targetId)) return true;
+  }
+  return false;
+}
+
+function filterNodesToFocused(
+  nodes: NodoTerritorial[],
+  focusedId: string,
+): NodoTerritorial[] {
+  const result: NodoTerritorial[] = [];
+  for (const node of nodes) {
+    if (node.id === focusedId) {
+      result.push({ ...node, hijos: [] });
+      continue;
+    }
+    if (node.hijos?.length) {
+      const matchingChildren = filterNodesToFocused(node.hijos, focusedId);
+      if (matchingChildren.length > 0) {
+        result.push({ ...node, hijos: matchingChildren });
+      }
+    }
+  }
+  return result;
+}
+
 function ExpansionProvider({
   nodos,
   autoExpandIds,
@@ -134,54 +169,149 @@ function ExpansionProvider({
   children: ReactNode;
 }) {
   const expandableIds = useMemo(() => collectExpandableIds(nodos), [nodos]);
+  const regionExpandableIds = useMemo(
+    () => expandableIds.filter((id) => !id.startsWith("puestos-")),
+    [expandableIds],
+  );
+  const puestosExpandableIds = useMemo(
+    () => expandableIds.filter((id) => id.startsWith("puestos-")),
+    [expandableIds],
+  );
+  const expandableSet = useMemo(() => new Set(expandableIds), [expandableIds]);
 
-  const [expandedIds, setExpandedIds] = useState<Set<string>>(
-    () => new Set(expandableIds.filter((id) => !id.startsWith("puestos-"))),
+  const [collapsedRegionIds, setCollapsedRegionIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [openPuestosIds, setOpenPuestosIds] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const [isBulkExpanded, setIsBulkExpanded] = useState(false);
+  const openAnchorRef = useRef<ScrollAnchor | null>(null);
+  const pendingRestoreRef = useRef<ScrollAnchor | null>(null);
+
+  const consumePendingRestore = useCallback(() => {
+    const pending = pendingRestoreRef.current;
+    pendingRestoreRef.current = null;
+    return pending;
+  }, []);
+
+  const isExpanded = useCallback(
+    (id: string) => {
+      if (id.startsWith("puestos-")) {
+        return openPuestosIds.has(id);
+      }
+      if (autoExpandIds?.has(id)) {
+        return true;
+      }
+      return !collapsedRegionIds.has(id);
+    },
+    [openPuestosIds, autoExpandIds, collapsedRegionIds],
   );
 
-  useEffect(() => {
-    setExpandedIds(
-      new Set(expandableIds.filter((id) => !id.startsWith("puestos-"))),
-    );
-  }, [expandableIds]);
+  const toggle = useCallback(
+    (id: string) => {
+      if (id.startsWith("puestos-")) {
+        const nodeId = id.slice("puestos-".length);
+        const el = document.querySelector(
+          `[data-territorial-node-id="${nodeId}"]`,
+        );
+        const currentTop = el ? el.getBoundingClientRect().top : null;
+        const isClosing = openPuestosIds.has(id);
 
-  useEffect(() => {
-    if (autoExpandIds && autoExpandIds.size > 0) {
-      setExpandedIds((prev) => {
+        if (isClosing) {
+          pendingRestoreRef.current = {
+            nodeId,
+            viewportTop:
+              openAnchorRef.current?.nodeId === nodeId
+                ? openAnchorRef.current.viewportTop
+                : (currentTop ?? 180),
+          };
+          openAnchorRef.current = null;
+        } else {
+          openAnchorRef.current =
+            currentTop !== null ? { nodeId, viewportTop: currentTop } : null;
+          pendingRestoreRef.current = null;
+        }
+
+        setIsBulkExpanded(false);
+        setOpenPuestosIds((prev) => {
+          if (prev.has(id)) {
+            const next = new Set(prev);
+            next.delete(id);
+            return next;
+          }
+          return new Set([id]);
+        });
+        return;
+      }
+
+      const isCollapsingRegion = !collapsedRegionIds.has(id);
+      if (isCollapsingRegion) {
+        if (openPuestosIds.size > 0) {
+          const el = document.querySelector(
+            `[data-territorial-node-id="${id}"]`,
+          );
+          const currentTop = el ? el.getBoundingClientRect().top : null;
+          pendingRestoreRef.current = {
+            nodeId: id,
+            viewportTop: currentTop ?? 180,
+          };
+          openAnchorRef.current = null;
+        }
+        setOpenPuestosIds(new Set());
+      }
+
+      setCollapsedRegionIds((prev) => {
         const next = new Set(prev);
-        for (const id of autoExpandIds) {
+        if (next.has(id)) {
+          next.delete(id);
+        } else {
           next.add(id);
         }
         return next;
       });
-    }
-  }, [autoExpandIds]);
+    },
+    [collapsedRegionIds, openPuestosIds],
+  );
 
-  const isExpanded = useCallback((id: string) => expandedIds.has(id), [expandedIds]);
-
-  const toggle = useCallback((id: string) => {
-    setExpandedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  const focusedNodeId = useMemo(() => {
+    if (isBulkExpanded) return null;
+    const activeOpenPuestos = [...openPuestosIds].filter((id) =>
+      expandableSet.has(id),
+    );
+    if (activeOpenPuestos.length !== 1) return null;
+    return activeOpenPuestos[0].slice("puestos-".length);
+  }, [openPuestosIds, expandableSet, isBulkExpanded]);
 
   const allExpanded =
-    expandableIds.length > 0 &&
-    expandableIds.every((id) => expandedIds.has(id));
+    expandableIds.length > 0 && expandableIds.every((id) => isExpanded(id));
 
   const setAllExpanded = useCallback(
     (expanded: boolean) => {
-      setExpandedIds(expanded ? new Set(expandableIds) : new Set());
+      openAnchorRef.current = null;
+      pendingRestoreRef.current = null;
+      setIsBulkExpanded(expanded);
+      if (expanded) {
+        setCollapsedRegionIds(new Set());
+        setOpenPuestosIds(new Set(puestosExpandableIds));
+      } else {
+        setCollapsedRegionIds(new Set(regionExpandableIds));
+        setOpenPuestosIds(new Set());
+      }
     },
-    [expandableIds],
+    [puestosExpandableIds, regionExpandableIds],
   );
 
   return (
     <ExpansionContext.Provider
-      value={{ isExpanded, toggle, allExpanded, setAllExpanded }}
+      value={{
+        isExpanded,
+        toggle,
+        allExpanded,
+        setAllExpanded,
+        focusedNodeId,
+        consumePendingRestore,
+      }}
     >
       {children}
     </ExpansionContext.Provider>
@@ -438,7 +568,7 @@ function NodoItem({
   };
 
   return (
-    <div className="w-full">
+    <div className="w-full" data-territorial-node-id={nodo.id}>
       <div
         className={cn(
           "group/node relative flex min-w-0 items-stretch overflow-hidden rounded-2xl border bg-card shadow-sm transition-all hover:shadow-md",
@@ -726,6 +856,64 @@ function NodoItem({
           </motion.div>
         )}
       </AnimatePresence>
+    </div>
+  );
+}
+
+function TerritorialTreeNodes({
+  filtered,
+  adminHandlers,
+  matchingIds,
+}: {
+  filtered: NodoTerritorial[];
+  adminHandlers?: TerritorialAdminHandlers;
+  matchingIds: Set<string>;
+}) {
+  const { focusedNodeId, consumePendingRestore } = useExpansion();
+
+  const visibleNodes = useMemo(() => {
+    if (!focusedNodeId || !containsNodeId(filtered, focusedNodeId)) {
+      return filtered;
+    }
+    return filterNodesToFocused(filtered, focusedNodeId);
+  }, [filtered, focusedNodeId]);
+
+  useLayoutEffect(() => {
+    if (focusedNodeId !== null) return;
+    const pending = consumePendingRestore();
+    if (!pending) return;
+
+    const el = document.querySelector(
+      `[data-territorial-node-id="${pending.nodeId}"]`,
+    );
+    if (!el) return;
+
+    const newRect = el.getBoundingClientRect();
+    const targetTop = Math.max(
+      120,
+      Math.min(pending.viewportTop, window.innerHeight - 140),
+    );
+    const delta = newRect.top - targetTop;
+    if (Math.abs(delta) > 1) {
+      window.scrollTo({
+        top: Math.max(0, window.scrollY + delta),
+        behavior: "instant",
+      });
+    }
+  }, [focusedNodeId, consumePendingRestore]);
+
+  return (
+    <div className="overflow-x-auto -mx-4 px-4 md:mx-0 md:px-1 pt-1 pb-4">
+      <div className="min-w-[600px] space-y-3 p-1">
+        {visibleNodes.map((nodo) => (
+          <NodoItem
+            key={nodo.id}
+            nodo={nodo}
+            adminHandlers={adminHandlers}
+            matchingIds={matchingIds}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -1091,7 +1279,7 @@ export function OrganizacionTerritorialTree({
                     Municipio
                   </p>
                   <h3 className="text-sm font-black text-foreground md:text-base leading-tight">
-                    {municipioNombre ?? "Estructura de Cocodes y Territorio del Municipio"}
+                    {municipioNombre ?? "Estructura de COCODEs y Territorio del Municipio"}
                   </h3>
                 </div>
               </div>
@@ -1130,18 +1318,11 @@ export function OrganizacionTerritorialTree({
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto -mx-4 px-4 md:mx-0 md:px-1 pt-1 pb-4">
-              <div className="min-w-[600px] space-y-3 p-1">
-                {filtered.map((nodo) => (
-                  <NodoItem
-                    key={nodo.id}
-                    nodo={nodo}
-                    adminHandlers={adminHandlers}
-                    matchingIds={matchingIds}
-                  />
-                ))}
-              </div>
-            </div>
+            <TerritorialTreeNodes
+              filtered={filtered}
+              adminHandlers={adminHandlers}
+              matchingIds={matchingIds}
+            />
           )}
         </div>
 

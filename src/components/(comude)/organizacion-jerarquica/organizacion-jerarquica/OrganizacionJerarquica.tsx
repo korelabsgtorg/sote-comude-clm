@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useCallback } from "react";
+import { useMemo, useState, useCallback, useEffect } from "react";
 import { toast } from "react-toastify";
 import {
   Plus,
@@ -28,6 +28,7 @@ import {
   usePuestos,
   useAsignarPersonaAPuesto,
   useMoverDepartamento,
+  usePrefetchPersonasParaAsignar,
 } from "./lib/hooks";
 import { departamentoTieneJefe, puestosEnDepartamento } from "./lib/zod";
 import { ESTRUCTURA_SIMULADA } from "./lib/estructura-simulada";
@@ -45,9 +46,16 @@ import { Building2, Users as UsersIcon } from "lucide-react";
 export function OrganizacionJerarquica() {
   const { effectiveRole } = useUserContext();
   const { data, isLoading, isError, refetch } = useEstructuraOrganizacional();
-  const { data: puestos = [] } = usePuestos();
+  const { data: puestos = [] } = usePuestos({ enabled: !isLoading && !isError });
   const desasignarPersonaMutation = useAsignarPersonaAPuesto();
   const moverDepartamentoMutation = useMoverDepartamento();
+  const prefetchPersonas = usePrefetchPersonasParaAsignar();
+
+  useEffect(() => {
+    if (!isLoading && !isError) {
+      prefetchPersonas();
+    }
+  }, [isLoading, isError, prefetchPersonas]);
   const puedeEliminar = isSuperOrAdminRole(effectiveRole);
 
   const estructura = data ?? null;

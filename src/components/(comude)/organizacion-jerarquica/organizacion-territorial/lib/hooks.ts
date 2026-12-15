@@ -1,8 +1,8 @@
 "use client";
 
+import { useCallback } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  getEstructuraTerritorial,
   createComunidad,
   updateComunidad,
   deleteComunidad,
@@ -13,7 +13,25 @@ import {
   renovarResolucionCOCODE,
   editarResolucionCOCODE,
 } from "./actions";
-import type { ComunidadFormValues, AsignarPersonaComunidadValues } from "./zod";
+import type {
+  ComunidadFormValues,
+  AsignarPersonaComunidadValues,
+  NodoTerritorial,
+} from "./zod";
+
+async function fetchTerritorialApi(): Promise<{
+  data: NodoTerritorial[];
+  municipioId: number | null;
+  error: string | null;
+}> {
+  const res = await fetch("/api/comude/estructuras?tipo=territorial", {
+    cache: "no-store",
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP_${res.status}`);
+  }
+  return res.json();
+}
 
 const TERRITORIAL_KEY = ["estructura-territorial"];
 const PERSONAS_TERRITORIO_KEY = ["personas-territorio"];
@@ -21,8 +39,22 @@ const PERSONAS_TERRITORIO_KEY = ["personas-territorio"];
 export function useEstructuraTerritorial() {
   return useQuery({
     queryKey: TERRITORIAL_KEY,
-    queryFn: getEstructuraTerritorial,
+    queryFn: fetchTerritorialApi,
+    staleTime: 1000 * 60 * 5,
+    gcTime: 1000 * 60 * 30,
   });
+}
+
+export function usePrefetchEstructuraTerritorial() {
+  const queryClient = useQueryClient();
+  return useCallback(() => {
+    void queryClient.prefetchQuery({
+      queryKey: TERRITORIAL_KEY,
+      queryFn: fetchTerritorialApi,
+      staleTime: 1000 * 60 * 5,
+      gcTime: 1000 * 60 * 30,
+    });
+  }, [queryClient]);
 }
 
 function useInvalidateTerritorial() {

@@ -109,7 +109,7 @@ export async function getEstructuraTerritorial(): Promise<{
     if (error || !supabase)
       return { data: [], municipioId: null, error };
 
-    const [comunidadesRes, profilesRes, deptosComRes, periodosRes] = await Promise.all([
+    const [comunidadesRes, profilesRes, deptosComRes, periodosRes, puestosRes] = await Promise.all([
       supabase
         .from("lug_comunidades")
         .select("id, municipio_id, parent_id, nombre, tipo")
@@ -117,10 +117,9 @@ export async function getEstructuraTerritorial(): Promise<{
         .order("nombre"),
       supabase
         .from("profiles")
-        .select("id, nombre, email, dpi, comunidad_id")
-        .eq("activo", true)
+        .select("id, nombre, email, dpi, comunidad_id, puesto_id, activo")
         .eq("municipio_id", municipioId)
-        .not("comunidad_id", "is", null),
+        .or("comunidad_id.not.is.null,puesto_id.not.is.null"),
       supabase
         .from("departamentos")
         .select("id, comunidad_id")
@@ -131,6 +130,12 @@ export async function getEstructuraTerritorial(): Promise<{
         .select("*")
         .eq("municipio_id", municipioId)
         .eq("activo", true),
+      supabase
+        .from("puestos")
+        .select("id, nombre, departamento_id, activo, fecha, acreditaciones")
+        .eq("municipio_id", municipioId)
+        .not("departamento_id", "is", null)
+        .order("nombre"),
     ]);
 
     if (comunidadesRes.error) return { data: [], municipioId, error: "LOAD_FAILED" };
@@ -151,9 +156,10 @@ export async function getEstructuraTerritorial(): Promise<{
     }
 
     const residentesMap = new Map<string, PersonaResidente[]>();
+    const titularesMap = new Map<string, string>();
     if (!profilesRes.error && profilesRes.data) {
       for (const row of profilesRes.data) {
-        if (row.comunidad_id) {
+        if (row.activo !== false && row.comunidad_id) {
           const list = residentesMap.get(row.comunidad_id) ?? [];
           list.push({
             id: String(row.id),
@@ -163,37 +169,30 @@ export async function getEstructuraTerritorial(): Promise<{
           });
           residentesMap.set(row.comunidad_id, list);
         }
+        if (row.puesto_id) {
+          titularesMap.set(String(row.puesto_id), String(row.nombre ?? ""));
+        }
       }
     }
 
     // Cargar puestos de comunidades
     const puestosPorComunidadMap = new Map<string, PuestoRecord[]>();
-    if (!deptosComRes.error && deptosComRes.data && deptosComRes.data.length > 0) {
+    if (!deptosComRes.error && deptosComRes.data && deptosComRes.data.length > 0 && !puestosRes.error && puestosRes.data) {
       const deptoIdToComunidadId = new Map(deptosComRes.data.map((d) => [d.id, d.comunidad_id]));
-      const deptoIds = Array.from(deptoIdToComunidadId.keys());
+      const puestosTerritoriales = puestosRes.data.filter(
+        (p) => p.departamento_id && deptoIdToComunidadId.has(p.departamento_id),
+      );
 
-      const [puestosRes, jefaturasRes, titularesRes] = await Promise.all([
-        supabase
-          .from("puestos")
-          .select("id, nombre, departamento_id, activo, fecha, acreditaciones")
-          .in("departamento_id", deptoIds)
-          .order("nombre"),
-        supabase
+      if (puestosTerritoriales.length > 0) {
+        const deptoIds = Array.from(deptoIdToComunidadId.keys());
+        const jefaturasRes = await supabase
           .from("puesto_jefaturas")
           .select("puesto_id, departamento_id")
-          .in("departamento_id", deptoIds),
-        supabase
-          .from("profiles")
-          .select("id, nombre, puesto_id")
-          .eq("municipio_id", municipioId)
-          .not("puesto_id", "is", null),
-      ]);
+          .in("departamento_id", deptoIds);
 
-      if (!puestosRes.error && puestosRes.data) {
         const jefesSet = new Set((jefaturasRes.data ?? []).map((j) => j.puesto_id));
-        const titularesMap = new Map((titularesRes.data ?? []).map((p) => [p.puesto_id, String(p.nombre ?? "")]));
 
-        for (const p of puestosRes.data) {
+        for (const p of puestosTerritoriales) {
           const comId = deptoIdToComunidadId.get(p.departamento_id);
           if (!comId) continue;
 

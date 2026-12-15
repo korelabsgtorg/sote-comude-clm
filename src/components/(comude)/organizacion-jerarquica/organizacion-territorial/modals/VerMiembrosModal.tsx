@@ -58,7 +58,7 @@ export function VerMiembrosModal({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm"
+            className="fixed inset-0 z-[150] bg-black/60 backdrop-blur-sm"
             onClick={onClose}
           />
 
@@ -69,7 +69,7 @@ export function VerMiembrosModal({
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 16 }}
             transition={{ duration: 0.25, ease: [0.33, 1, 0.68, 1] }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            className="fixed inset-0 z-[150] flex items-center justify-center p-4"
           >
             <div className="relative w-full max-w-2xl rounded-2xl border border-border/60 bg-background shadow-2xl">
               {/* Header */}
