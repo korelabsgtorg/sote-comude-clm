@@ -45,32 +45,48 @@ const DEPARTAMENTOS_KEY = ["departamentos-flat"];
 const PUESTOS_KEY = ["puestos-flat"];
 const PERSONAS_ASIGNAR_KEY = "personas-para-asignar";
 
+async function fetchAndSeedOrganizacional(
+  queryClient: ReturnType<typeof useQueryClient>,
+) {
+  const result = await fetchEstructuraApi<{
+    data: NodoOrganizacion | null;
+    puestos?: PuestoRecord[];
+    departamentos?: DepartamentoRecord[];
+    error: string | null;
+  }>("organizacional");
+  if (result.error === "UNAUTHORIZED" || result.error === "FORBIDDEN") {
+    throw new Error(result.error);
+  }
+  if (result.puestos) {
+    queryClient.setQueryData(PUESTOS_KEY, result.puestos);
+  }
+  if (result.departamentos) {
+    queryClient.setQueryData(DEPARTAMENTOS_KEY, result.departamentos);
+  }
+  return result.data ?? ESTRUCTURA_VACIA;
+}
+
 export function useEstructuraOrganizacional(options?: { enabled?: boolean }) {
   const queryClient = useQueryClient();
   return useQuery({
     queryKey: ESTRUCTURA_KEY,
-    queryFn: async () => {
-      const result = await fetchEstructuraApi<{
-        data: NodoOrganizacion | null;
-        puestos?: PuestoRecord[];
-        departamentos?: DepartamentoRecord[];
-        error: string | null;
-      }>("organizacional");
-      if (result.error === "UNAUTHORIZED" || result.error === "FORBIDDEN") {
-        throw new Error(result.error);
-      }
-      if (result.puestos) {
-        queryClient.setQueryData(PUESTOS_KEY, result.puestos);
-      }
-      if (result.departamentos) {
-        queryClient.setQueryData(DEPARTAMENTOS_KEY, result.departamentos);
-      }
-      return result.data ?? ESTRUCTURA_VACIA;
-    },
+    queryFn: () => fetchAndSeedOrganizacional(queryClient),
     staleTime: 1000 * 60 * 5, // 5 minutos de cache fresco para navegación instantánea
     gcTime: 1000 * 60 * 30, // Conserva en memoria por 30 minutos
     enabled: options?.enabled ?? true,
   });
+}
+
+export function usePrefetchEstructuraOrganizacional() {
+  const queryClient = useQueryClient();
+  return useCallback(() => {
+    void queryClient.prefetchQuery({
+      queryKey: ESTRUCTURA_KEY,
+      queryFn: () => fetchAndSeedOrganizacional(queryClient),
+      staleTime: 1000 * 60 * 5,
+      gcTime: 1000 * 60 * 30,
+    });
+  }, [queryClient]);
 }
 
 export function useDepartamentos() {

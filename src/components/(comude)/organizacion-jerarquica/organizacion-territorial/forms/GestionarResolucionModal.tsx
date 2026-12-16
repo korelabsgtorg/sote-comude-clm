@@ -24,7 +24,7 @@ import {
   ArrowLeft,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { ModalShell } from "@/components/ui/general-modal";
+import { ModalShell, modalActionMessage } from "@/components/ui/general-modal";
 import { useUserContext } from "@/components/(base)/providers/UserProvider";
 import { Button } from "@/components/ui/button";
 import { FormLabel } from "./TerritorioFormShell";
@@ -107,6 +107,30 @@ export function GestionarResolucionModal({
   comunidadId: string | null;
   comunidadNombre: string;
 }) {
+  if (!open || !comunidadId) return null;
+
+  return (
+    <GestionarResolucionModalContent
+      key={comunidadId}
+      open={open}
+      onOpenChange={onOpenChange}
+      comunidadId={comunidadId}
+      comunidadNombre={comunidadNombre}
+    />
+  );
+}
+
+function GestionarResolucionModalContent({
+  open,
+  onOpenChange,
+  comunidadId,
+  comunidadNombre,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  comunidadId: string;
+  comunidadNombre: string;
+}) {
   const [activeTab, setActiveTab] = useState<"actual" | "renovar" | "historial">("actual");
   const { user } = useUserContext();
   const munId = (user?.user_metadata?.municipio_id ?? (user as unknown as { municipio_id?: number })?.municipio_id) || 1;
@@ -134,16 +158,21 @@ export function GestionarResolucionModal({
   const [pdfViendoNombre, setPdfViendoNombre] = useState<string>("");
   const [generandoUrlId, setGenerandoUrlId] = useState<string | null>(null);
 
-  const { data: resolucionRes, isLoading: loadingVigente } = useResolucionVigente(
-    open ? comunidadId : null
-  );
+  const {
+    data: resolucionRes,
+    isLoading: loadingVigente,
+    isFetching: fetchingVigente,
+    isError: errorQueryVigente,
+    refetch: refetchVigente,
+  } = useResolucionVigente(open ? comunidadId : null);
   const { data: historialRes, isLoading: loadingHistorial } = useHistorialResoluciones(
     open ? comunidadId : null
   );
   const renovarMutation = useRenovarResolucion();
   const editarMutation = useEditarResolucion();
 
-  const periodoVigente = resolucionRes?.data as CocodePeriodo | null;
+  const periodoVigente = (resolucionRes?.data ?? null) as CocodePeriodo | null;
+  const errorVigente = errorQueryVigente || Boolean(resolucionRes?.error);
   const historialRaw = (historialRes?.data ?? []) as PeriodoConHistorico[];
   const historial = historialRaw.filter(
     (item) => !item.activo && item.id !== periodoVigente?.id
@@ -163,6 +192,7 @@ export function GestionarResolucionModal({
 
   const handleIniciarEdicion = () => {
     if (!periodoVigente) return;
+    setActiveTab("actual");
     setEditTitulo(periodoVigente.resolucion?.titulo || "");
     setEditFechaEmision(
       periodoVigente.fecha_emision ? periodoVigente.fecha_emision.slice(0, 10) : ""
@@ -247,7 +277,9 @@ export function GestionarResolucionModal({
         toast.success("¡Resolución actualizada con éxito!");
         setIsEditing(false);
       } else {
-        toast.error("Error al actualizar la resolución.");
+        toast.error(
+          modalActionMessage(res.error ?? undefined, "Error al actualizar la resolución."),
+        );
       }
     } catch {
       toast.error("Ocurrió un error al guardar los cambios.");
@@ -321,7 +353,9 @@ export function GestionarResolucionModal({
         resetForm();
         setActiveTab("actual");
       } else {
-        toast.error("Error al guardar la resolución.");
+        toast.error(
+          modalActionMessage(res.error ?? undefined, "Error al guardar la resolución."),
+        );
       }
     } catch {
       toast.error("Ocurrió un error al procesar.");
@@ -383,29 +417,54 @@ export function GestionarResolucionModal({
     }
   };
 
+  const isSaving =
+    uploading || renovarMutation.isPending || editarMutation.isPending;
+  const savingLabel = editarMutation.isPending
+    ? "Guardando cambios..."
+    : renovarMutation.isPending
+    ? "Guardando resolución..."
+    : files.length > 0 || editNuevosArchivos.length > 0
+    ? "Subiendo archivos..."
+    : "Cargando...";
+
   return (
     <>
       <ModalShell
         open={open && !actaUrlToView}
-        onClose={() => onOpenChange(false)}
+        onClose={() => !isSaving && onOpenChange(false)}
         title={`Resolución - ${comunidadNombre}`}
-        className="max-w-md sm:max-w-2xl md:max-w-3xl lg:max-w-4xl w-full"
-        contentClassName="px-2 sm:px-4"
+        className="max-w-md sm:max-w-2xl md:max-w-3xl lg:max-w-4xl w-full p-0 sm:p-0"
+        contentClassName="px-3.5 pt-1.5 pb-3 sm:px-5 sm:pb-3.5"
         headerExtra={
           periodoVigente && !isEditing ? (
             <button
               type="button"
               onClick={handleIniciarEdicion}
               title="Editar Resolución"
-              className="flex size-7 items-center justify-center rounded-lg border border-purple-500/30 bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20 transition-all cursor-pointer"
+              className="flex size-7 sm:size-9 shrink-0 items-center justify-center rounded-lg border border-purple-500/30 bg-purple-500/10 text-purple-600 dark:text-purple-400 hover:bg-purple-500/20 transition-all cursor-pointer shadow-xs"
             >
-              <Pencil className="size-3.5" />
+              <Pencil className="size-3 sm:size-3.5" />
               <span className="sr-only">Editar</span>
             </button>
           ) : null
         }
       >
-        <div className="w-full space-y-2">
+        <div className="relative w-full space-y-2">
+          {isSaving && (
+            <div className="absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 rounded-xl bg-background/80 p-6 text-center backdrop-blur-xs">
+              <div className="flex size-12 items-center justify-center rounded-2xl border border-purple-500/30 bg-purple-500/10 text-purple-600 shadow-sm dark:text-purple-300">
+                <Loader2 className="size-6 animate-spin" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-foreground">
+                  {savingLabel}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Por favor espera un momento...
+                </p>
+              </div>
+            </div>
+          )}
           <div className="flex items-center justify-center gap-6 border-b border-border/60 px-1 text-xs">
             <button
               type="button"
@@ -436,13 +495,45 @@ export function GestionarResolucionModal({
           {/* TAB 1: RESOLUCIÓN ACTUAL / CARGAR */}
           {activeTab === "actual" && (
             <div className="space-y-3 pt-0">
-              {loadingVigente ? (
-                <div className="py-8 text-center text-sm text-muted-foreground">
-                  Cargando resolución vigente...
+              {loadingVigente || (fetchingVigente && !periodoVigente && !errorVigente) ? (
+                <div className="rounded-2xl border border-purple-500/20 bg-gradient-to-b from-card to-muted/20 p-3 sm:p-4 space-y-3.5 shadow-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-2 rounded-lg border border-purple-500/25 bg-purple-500/10 px-2.5 py-1 text-xs font-semibold text-purple-600 dark:text-purple-300">
+                      <Loader2 className="size-3.5 animate-spin" />
+                      Cargando resolución vigente...
+                    </span>
+                    <div className="h-7 w-28 animate-pulse rounded-lg bg-muted/70" />
+                  </div>
+                  <div className="border-t border-dashed border-border/60 pt-3 space-y-2">
+                    <div className="h-3 w-36 animate-pulse rounded bg-muted/60" />
+                    <div className="h-5 w-2/3 animate-pulse rounded-md bg-muted/80" />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="h-12 animate-pulse rounded-xl border border-border/40 bg-muted/45" />
+                    <div className="h-12 animate-pulse rounded-xl border border-border/40 bg-muted/45" />
+                  </div>
+                </div>
+              ) : errorVigente && !periodoVigente ? (
+                <div className="space-y-3 rounded-xl border border-red-500/30 bg-red-500/10 p-5 text-center">
+                  <p className="text-sm font-semibold text-red-700 dark:text-red-300">
+                    {modalActionMessage(
+                      resolucionRes?.error ?? undefined,
+                      "No se pudo verificar la resolución por conexión lenta o error de red.",
+                    )}
+                  </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => void refetchVigente()}
+                    className="cursor-pointer"
+                  >
+                    Reintentar
+                  </Button>
                 </div>
               ) : !periodoVigente ? (
                 /* Muestra formulario directamente si no hay resolución */
-                <form onSubmit={handleRenovarSubmit} className="space-y-4">
+                <form onSubmit={handleRenovarSubmit} className="space-y-3">
                   <div className="rounded-lg border border-purple-500/40 bg-transparent px-3 py-2 text-[11px] text-purple-800 dark:text-purple-300">
                     <p className="font-semibold">
                       Esta comunidad aún no cuenta con una resolución registrada. Completa los datos para registrar su primer período COCODE.
@@ -534,26 +625,36 @@ export function GestionarResolucionModal({
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="w-full flex items-center justify-center gap-2 rounded-xl bg-purple-600 hover:bg-purple-700 px-4 py-3 text-xs font-semibold text-white transition-colors cursor-pointer shadow-sm"
+                      className="w-full flex items-center justify-center gap-2 rounded-xl bg-purple-600 hover:bg-purple-700 px-4 py-2.5 text-xs font-semibold text-white transition-colors cursor-pointer shadow-sm"
                     >
                       <Upload className="size-4" /> {files.length > 0 ? "Agregar otro archivo PDF" : "Subir archivos de resolución"}
                     </button>
                   </div>
 
-                  <div className="flex justify-end gap-2 pt-3">
+                  <div className="flex justify-center pt-1">
                     <Button
                       type="submit"
-                      size="sm"
                       disabled={uploading || renovarMutation.isPending}
-                      className="bg-purple-600 hover:bg-purple-700 text-white"
+                      className="h-10 min-w-56 rounded-xl bg-purple-600 px-8 text-sm font-semibold text-white shadow-sm hover:bg-purple-700 cursor-pointer"
                     >
-                      {uploading || renovarMutation.isPending ? "Guardando..." : "Guardar Resolución"}
+                      {uploading || renovarMutation.isPending ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Loader2 className="size-3.5 animate-spin" />
+                          {renovarMutation.isPending
+                            ? "Guardando resolución..."
+                            : files.length > 0
+                            ? "Subiendo archivos..."
+                            : "Guardando..."}
+                        </span>
+                      ) : (
+                        "Guardar Resolución"
+                      )}
                     </Button>
                   </div>
                 </form>
               ) : isEditing ? (
                 /* FORMULARIO PARA EDITAR LA RESOLUCIÓN VIGENTE */
-                <form onSubmit={handleEditarSubmit} className="space-y-4">
+                <form onSubmit={handleEditarSubmit} className="space-y-3">
                   <div className="rounded-lg border border-blue-500/40 bg-blue-500/10 px-3 py-2 text-[11px] text-blue-900 dark:text-blue-300">
                     <p className="font-semibold">
                       Modificando los datos de la resolución vigente. Al guardar no se creará un nuevo período ni se desasignarán directivas.
@@ -671,26 +772,39 @@ export function GestionarResolucionModal({
                       onClick={() => editFileInputRef.current?.click()}
                       className="w-full flex items-center justify-center gap-2 rounded-xl border border-dashed border-purple-500/50 hover:bg-purple-500/5 px-4 py-3 text-xs font-semibold text-purple-700 dark:text-purple-300 transition-colors cursor-pointer"
                     >
-                      <Upload className="size-4" /> Agregar otro archivo PDF
+                      <Upload className="size-4" />{" "}
+                      {editArchivosExistentes.length + editNuevosArchivos.length > 0
+                        ? "Agregar otro archivo PDF"
+                        : "Subir archivos de resolución"}
                     </button>
                   </div>
 
-                  <div className="flex justify-end gap-2 pt-3">
+                  <div className="flex justify-center gap-3 pt-1">
                     <Button
                       type="button"
                       variant="ghost"
-                      size="sm"
                       onClick={() => setIsEditing(false)}
+                      className="h-10 rounded-xl px-5 text-sm cursor-pointer"
                     >
                       Cancelar
                     </Button>
                     <Button
                       type="submit"
-                      size="sm"
                       disabled={uploading || editarMutation.isPending}
-                      className="bg-purple-600 hover:bg-purple-700 text-white"
+                      className="h-10 min-w-44 rounded-xl bg-purple-600 px-7 text-sm font-semibold text-white shadow-sm hover:bg-purple-700 cursor-pointer"
                     >
-                      {uploading || editarMutation.isPending ? "Guardando..." : "Guardar Cambios"}
+                      {uploading || editarMutation.isPending ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Loader2 className="size-3.5 animate-spin" />
+                          {editarMutation.isPending
+                            ? "Guardando cambios..."
+                            : editNuevosArchivos.length > 0
+                            ? "Subiendo archivos..."
+                            : "Guardando..."}
+                        </span>
+                      ) : (
+                        "Guardar Cambios"
+                      )}
                     </Button>
                   </div>
                 </form>
@@ -909,7 +1023,7 @@ export function GestionarResolucionModal({
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="w-full flex items-center justify-center gap-2 rounded-xl bg-purple-600 hover:bg-purple-700 px-4 py-3 text-xs font-semibold text-white transition-colors cursor-pointer shadow-sm"
+                    className="w-full flex items-center justify-center gap-2 rounded-xl bg-purple-600 hover:bg-purple-700 px-4 py-2.5 text-xs font-semibold text-white transition-colors cursor-pointer shadow-sm"
                   >
                     <Upload className="size-4" /> {files.length > 0 ? "Agregar otro archivo PDF" : "Subir archivos de resolución"}
                   </button>
@@ -932,22 +1046,32 @@ export function GestionarResolucionModal({
                   </div>
                 </label>
 
-                <div className="flex justify-end gap-2 pt-3">
+                <div className="flex justify-center gap-3 pt-1">
                   <Button
                     type="button"
                     variant="ghost"
-                    size="sm"
                     onClick={() => setActiveTab("actual")}
+                    className="h-10 rounded-xl px-5 text-sm cursor-pointer"
                   >
                     Cancelar
                   </Button>
                   <Button
                     type="submit"
-                    size="sm"
                     disabled={uploading || renovarMutation.isPending}
-                    className="bg-purple-600 hover:bg-purple-700 text-white"
+                    className="h-10 min-w-48 rounded-xl bg-purple-600 px-7 text-sm font-semibold text-white shadow-sm hover:bg-purple-700 cursor-pointer"
                   >
-                    {uploading || renovarMutation.isPending ? "Guardando..." : "Guardar Resolución"}
+                    {uploading || renovarMutation.isPending ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Loader2 className="size-3.5 animate-spin" />
+                        {renovarMutation.isPending
+                          ? "Guardando resolución..."
+                          : files.length > 0
+                          ? "Subiendo archivos..."
+                          : "Guardando..."}
+                      </span>
+                    ) : (
+                      "Guardar Resolución"
+                    )}
                   </Button>
                 </div>
               </form>
@@ -958,8 +1082,15 @@ export function GestionarResolucionModal({
           {activeTab === "historial" && (
             <div className="space-y-3 pt-1">
               {loadingHistorial ? (
-                <div className="py-8 text-center text-sm text-muted-foreground">
-                  Cargando historial...
+                <div className="space-y-3">
+                  <div className="inline-flex items-center gap-2 rounded-lg border border-blue-500/25 bg-blue-500/10 px-2.5 py-1 text-xs font-semibold text-blue-600 dark:text-blue-300">
+                    <Loader2 className="size-3.5 animate-spin" />
+                    Cargando historial...
+                  </div>
+                  <div className="rounded-xl border bg-card p-4 space-y-2.5">
+                    <div className="h-4 w-48 animate-pulse rounded bg-muted/80" />
+                    <div className="h-3 w-32 animate-pulse rounded bg-muted/60" />
+                  </div>
                 </div>
               ) : historial.length === 0 ? (
                 <div className="py-8 text-center text-sm text-muted-foreground">

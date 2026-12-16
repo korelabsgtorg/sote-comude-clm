@@ -8,8 +8,6 @@ import {
   deleteComunidad,
   getPersonasParaAsignarTerritorio,
   asignarPersonaATerritorio,
-  getResolucionVigenteComunidad,
-  getHistorialResolucionesComunidad,
   renovarResolucionCOCODE,
   editarResolucionCOCODE,
 } from "./actions";
@@ -17,20 +15,51 @@ import type {
   ComunidadFormValues,
   AsignarPersonaComunidadValues,
   NodoTerritorial,
+  CocodePeriodo,
+  PeriodoConHistorico,
 } from "./zod";
 
-async function fetchTerritorialApi(): Promise<{
+type EstructuraTerritorialCache = {
   data: NodoTerritorial[];
   municipioId: number | null;
   error: string | null;
-}> {
-  const res = await fetch("/api/comude/estructuras?tipo=territorial", {
-    cache: "no-store",
-  });
+};
+
+async function fetchEstructuraApi<T>(url: string): Promise<T> {
+  const res = await fetch(url, { cache: "no-store" });
   if (!res.ok) {
     throw new Error(`HTTP_${res.status}`);
   }
-  return res.json();
+  return res.json() as Promise<T>;
+}
+
+function fetchTerritorialApi() {
+  return fetchEstructuraApi<EstructuraTerritorialCache>(
+    "/api/comude/estructuras?tipo=territorial",
+  );
+}
+
+function actualizarResolucionEnNodos(
+  nodos: NodoTerritorial[],
+  comunidadId: string,
+  periodo: CocodePeriodo,
+  limpiarPuestos?: boolean,
+): NodoTerritorial[] {
+  return nodos.map((n) => {
+    const isTarget = n.id === comunidadId;
+    const puestos =
+      isTarget && limpiarPuestos && n.puestos
+        ? n.puestos.map((p) => ({ ...p, titular: null }))
+        : n.puestos;
+    return {
+      ...n,
+      resolucion_vigente: isTarget ? periodo : n.resolucion_vigente,
+      puestos,
+      hijos: n.hijos?.length
+        ? actualizarResolucionEnNodos(n.hijos, comunidadId, periodo, limpiarPuestos)
+        : n.hijos,
+    };
+  });
 }
 
 const TERRITORIAL_KEY = ["estructura-territorial"];
@@ -113,16 +142,28 @@ const RESOLUCION_KEY = ["resolucion-cocode"];
 export function useResolucionVigente(comunidadId: string | null) {
   return useQuery({
     queryKey: [...RESOLUCION_KEY, "vigente", comunidadId],
-    queryFn: () => getResolucionVigenteComunidad(comunidadId!),
+    queryFn: () =>
+      fetchEstructuraApi<{ data: CocodePeriodo | null; error: string | null }>(
+        `/api/comude/estructuras?tipo=resolucion-vigente&comunidadId=${encodeURIComponent(comunidadId!)}`,
+      ),
     enabled: Boolean(comunidadId),
+    staleTime: 1000 * 60 * 5,
+    gcTime: 1000 * 60 * 30,
+    retry: 2,
   });
 }
 
 export function useHistorialResoluciones(comunidadId: string | null) {
   return useQuery({
     queryKey: [...RESOLUCION_KEY, "historial", comunidadId],
-    queryFn: () => getHistorialResolucionesComunidad(comunidadId!),
+    queryFn: () =>
+      fetchEstructuraApi<{ data: PeriodoConHistorico[]; error: string | null }>(
+        `/api/comude/estructuras?tipo=resolucion-historial&comunidadId=${encodeURIComponent(comunidadId!)}`,
+      ),
     enabled: Boolean(comunidadId),
+    staleTime: 1000 * 60 * 5,
+    gcTime: 1000 * 60 * 30,
+    retry: 2,
   });
 }
 
@@ -131,7 +172,28 @@ export function useRenovarResolucion() {
   const invalidateTerritorial = useInvalidateTerritorial();
   return useMutation({
     mutationFn: renovarResolucionCOCODE,
-    onSuccess: () => {
+    onSuccess: (res, variables) => {
+      if (res.success && res.data) {
+        queryClient.setQueryData(
+          [...RESOLUCION_KEY, "vigente", variables.comunidadId],
+          { data: res.data, error: null },
+        );
+        queryClient.setQueryData<EstructuraTerritorialCache>(
+          TERRITORIAL_KEY,
+          (prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              data: actualizarResolucionEnNodos(
+                prev.data,
+                variables.comunidadId,
+                res.data!,
+                variables.limpiarPuestosActuales,
+              ),
+            };
+          },
+        );
+      }
       queryClient.invalidateQueries({ queryKey: RESOLUCION_KEY });
       invalidateTerritorial();
     },
@@ -143,7 +205,27 @@ export function useEditarResolucion() {
   const invalidateTerritorial = useInvalidateTerritorial();
   return useMutation({
     mutationFn: editarResolucionCOCODE,
-    onSuccess: () => {
+    onSuccess: (res) => {
+      if (res.success && res.data) {
+        queryClient.setQueryData(
+          [...RESOLUCION_KEY, "vigente", res.data.comunidad_id],
+          { data: res.data, error: null },
+        );
+        queryClient.setQueryData<EstructuraTerritorialCache>(
+          TERRITORIAL_KEY,
+          (prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              data: actualizarResolucionEnNodos(
+                prev.data,
+                res.data!.comunidad_id,
+                res.data!,
+              ),
+            };
+          },
+        );
+      }
       queryClient.invalidateQueries({ queryKey: RESOLUCION_KEY });
       invalidateTerritorial();
     },

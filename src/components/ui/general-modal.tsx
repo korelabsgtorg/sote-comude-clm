@@ -48,7 +48,7 @@ export function ModalShell({
           className,
         )}
       >
-        <DialogHeader className="px-4 py-3 border-b border-border/50 flex flex-row items-center justify-between pr-12">
+        <DialogHeader className="min-h-12 sm:min-h-[52px] px-4 py-2.5 sm:py-2 border-b border-border/50 flex flex-row items-center justify-between pr-12 sm:pr-14">
           <div className="min-w-0 flex-1">
             <DialogTitle className="text-xs sm:text-sm font-bold tracking-tight text-foreground leading-tight line-clamp-2">
               {title}

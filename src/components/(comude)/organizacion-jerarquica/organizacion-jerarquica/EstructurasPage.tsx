@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Building2, Map } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useUserContext } from "@/components/(base)/providers/UserProvider";
@@ -9,9 +9,40 @@ import { isSuperOrAdminRole } from "@/components/(base)/dashboard/modules";
 import { OrganizacionJerarquica } from "./OrganizacionJerarquica";
 import { OrganizacionTerritorial } from "../organizacion-territorial/OrganizacionTerritorial";
 import { usePrefetchEstructuraTerritorial } from "../organizacion-territorial/lib/hooks";
-import { usePrefetchPersonasParaAsignar } from "./lib/hooks";
+import {
+  usePrefetchEstructuraOrganizacional,
+  usePrefetchPersonasParaAsignar,
+} from "./lib/hooks";
 
 type TipoEstructura = "organizacional" | "territorial";
+
+const TAB_STORAGE_KEY = "sote_estructuras_activa";
+const TAB_CHANGE_EVENT = "sote-estructuras-tab-change";
+
+function parseTipoEstructura(value: string | null): TipoEstructura | null {
+  return value === "organizacional" || value === "territorial" ? value : null;
+}
+
+function subscribeStoredTab(callback: () => void) {
+  window.addEventListener("storage", callback);
+  window.addEventListener(TAB_CHANGE_EVENT, callback);
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener(TAB_CHANGE_EVENT, callback);
+  };
+}
+
+function getStoredTabSnapshot(): TipoEstructura | null {
+  try {
+    return parseTipoEstructura(window.localStorage.getItem(TAB_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function getServerTabSnapshot(): TipoEstructura | null {
+  return null;
+}
 
 const OPCIONES: {
   id: TipoEstructura;
@@ -48,11 +79,37 @@ const OPCIONES: {
 
 export function EstructurasPage() {
   const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const { effectiveRole } = useUserContext();
-  const [activa, setActiva] = useState<TipoEstructura>("organizacional");
   const isAllowed = isSuperOrAdminRole(effectiveRole);
   const prefetchTerritorial = usePrefetchEstructuraTerritorial();
+  const prefetchOrganizacional = usePrefetchEstructuraOrganizacional();
   const prefetchPersonas = usePrefetchPersonasParaAsignar();
+
+  const tabParam = parseTipoEstructura(searchParams.get("tab"));
+  const storedTab = useSyncExternalStore(
+    subscribeStoredTab,
+    getStoredTabSnapshot,
+    getServerTabSnapshot,
+  );
+  const activa: TipoEstructura = tabParam ?? storedTab ?? "organizacional";
+
+  const handleSelectTab = useCallback(
+    (tab: TipoEstructura) => {
+      try {
+        window.localStorage.setItem(TAB_STORAGE_KEY, tab);
+      } catch {
+        // Ignorar errores de almacenamiento privado
+      }
+      window.dispatchEvent(new Event(TAB_CHANGE_EVENT));
+
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("tab", tab);
+      window.history.replaceState(null, "", `${pathname}?${params.toString()}`);
+    },
+    [pathname, searchParams],
+  );
 
   useEffect(() => {
     if (!isAllowed) {
@@ -60,14 +117,44 @@ export function EstructurasPage() {
       return;
     }
 
-    // Dar prioridad a la pestaña inicial y precargar en segundo plano el resto
+    // Sincronizar URL y almacenamiento local para recordar la pestaña al recargar
+    try {
+      if (tabParam && window.localStorage.getItem(TAB_STORAGE_KEY) !== tabParam) {
+        window.localStorage.setItem(TAB_STORAGE_KEY, tabParam);
+      }
+    } catch {
+      // Ignorar errores de almacenamiento privado
+    }
+
+    if (!tabParam && storedTab) {
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("tab", storedTab);
+      window.history.replaceState(null, "", `${pathname}?${params.toString()}`);
+    }
+
+    // Dar prioridad a la pestaña activa y precargar en segundo plano el resto
     const timer = window.setTimeout(() => {
-      prefetchTerritorial();
+      if (activa === "organizacional") {
+        prefetchTerritorial();
+      } else {
+        prefetchOrganizacional();
+      }
       prefetchPersonas();
     }, 600);
 
     return () => window.clearTimeout(timer);
-  }, [isAllowed, router, prefetchTerritorial, prefetchPersonas]);
+  }, [
+    isAllowed,
+    router,
+    activa,
+    tabParam,
+    storedTab,
+    pathname,
+    searchParams,
+    prefetchTerritorial,
+    prefetchOrganizacional,
+    prefetchPersonas,
+  ]);
 
   if (!isAllowed) return null;
 
@@ -101,9 +188,17 @@ export function EstructurasPage() {
                   key={op.id}
                   type="button"
                   id={`selector-estructura-${op.id}`}
-                  onClick={() => setActiva(op.id)}
-                  onMouseEnter={op.id === "territorial" ? prefetchTerritorial : undefined}
-                  onFocus={op.id === "territorial" ? prefetchTerritorial : undefined}
+                  onClick={() => handleSelectTab(op.id)}
+                  onMouseEnter={
+                    op.id === "territorial"
+                      ? prefetchTerritorial
+                      : prefetchOrganizacional
+                  }
+                  onFocus={
+                    op.id === "territorial"
+                      ? prefetchTerritorial
+                      : prefetchOrganizacional
+                  }
                   className={cn(
                     "relative flex flex-1 cursor-pointer items-center gap-3 rounded-2xl border-2 px-5 py-3.5 text-left transition-all duration-200",
                     isActive ? op.colorActive : op.color,

@@ -13,6 +13,7 @@ import {
   type TipoLugar,
   type PersonaTerritorioOption,
   type PersonaResidente,
+  type CocodePeriodo,
 } from "./zod";
 import type { PuestoRecord } from "../../organizacion-jerarquica/lib/zod";
 
@@ -20,6 +21,22 @@ import type { PuestoRecord } from "../../organizacion-jerarquica/lib/zod";
 
 type SupabaseServerClient = Awaited<ReturnType<typeof createClient>>;
 type ActionResult = { success: boolean; error: string | null };
+type ResolucionMutationResult = ActionResult & { data?: CocodePeriodo | null };
+
+function formatearPeriodo(row: Record<string, unknown>): CocodePeriodo {
+  const resolucionObj =
+    typeof row.resolucion === "string"
+      ? JSON.parse(row.resolucion)
+      : row.resolucion;
+  const fechaVencimiento = String(row.fecha_vencimiento ?? "");
+  const { estado, diasRestantes } = calcularEstadoVigencia(fechaVencimiento);
+  return {
+    ...(row as unknown as CocodePeriodo),
+    resolucion: resolucionObj,
+    estado_vigencia: estado,
+    dias_restantes: diasRestantes,
+  };
+}
 
 async function requireAdmin(): Promise<
   | { supabase: SupabaseServerClient; municipioId: number; error: null }
@@ -471,31 +488,21 @@ export async function getResolucionVigenteComunidad(comunidadId: string) {
     const { supabase, municipioId, error } = await requireAdmin();
     if (error || !supabase) return { data: null, error };
 
-    const { data: periodo, error: selectError } = await supabase
+    const { data: periodos, error: selectError } = await supabase
       .from("cocode_periodos")
       .select("*")
       .eq("comunidad_id", comunidadId)
       .eq("municipio_id", municipioId)
       .eq("activo", true)
-      .maybeSingle();
+      .order("created_at", { ascending: false })
+      .limit(1);
 
     if (selectError) return { data: null, error: "SELECT_FAILED" };
+    const periodo = periodos?.[0] ?? null;
     if (!periodo) return { data: null, error: null };
 
-    const { estado, diasRestantes } = calcularEstadoVigencia(periodo.fecha_vencimiento);
-
-    const resolucionObj =
-      typeof periodo.resolucion === "string"
-        ? JSON.parse(periodo.resolucion)
-        : periodo.resolucion;
-
     return {
-      data: {
-        ...periodo,
-        resolucion: resolucionObj,
-        estado_vigencia: estado,
-        dias_restantes: diasRestantes,
-      },
+      data: formatearPeriodo(periodo as Record<string, unknown>),
       error: null,
     };
   } catch {
@@ -562,29 +569,33 @@ export async function renovarResolucionCOCODE(payload: {
   fechaEmision: string | null;
   fechaVencimiento: string;
   limpiarPuestosActuales?: boolean;
-}): Promise<ActionResult> {
+}): Promise<ResolucionMutationResult> {
   try {
     const { supabase, municipioId, error } = await requireAdmin();
     if (error || !supabase) return { success: false, error };
 
-    // 1. Obtener departamento_id de la comunidad
-    const { data: depto } = await supabase
-      .from("departamentos")
-      .select("id")
-      .eq("comunidad_id", payload.comunidadId)
-      .eq("municipio_id", municipioId)
-      .maybeSingle();
+    // 1. Obtener departamento_id y períodos activos previos en paralelo
+    const [deptoRes, periodosPreviosRes] = await Promise.all([
+      supabase
+        .from("departamentos")
+        .select("id")
+        .eq("comunidad_id", payload.comunidadId)
+        .eq("municipio_id", municipioId)
+        .maybeSingle(),
+      supabase
+        .from("cocode_periodos")
+        .select("id")
+        .eq("comunidad_id", payload.comunidadId)
+        .eq("municipio_id", municipioId)
+        .eq("activo", true)
+        .order("created_at", { ascending: false }),
+    ]);
 
-    // 2. Obtener periodo activo previo (si existe)
-    const { data: periodoPrevio } = await supabase
-      .from("cocode_periodos")
-      .select("id")
-      .eq("comunidad_id", payload.comunidadId)
-      .eq("municipio_id", municipioId)
-      .eq("activo", true)
-      .maybeSingle();
+    const depto = deptoRes.data;
+    const periodosPrevios = periodosPreviosRes.data ?? [];
+    const periodoPrevio = periodosPrevios[0] ?? null;
 
-    // 3. Si hay periodo previo, congelar directiva saliente en cocode_periodo_historico_puestos
+    // 2. Si hay período previo, congelar directiva saliente y desactivar cualquier período activo previo
     if (periodoPrevio?.id && depto?.id) {
       const [puestosRes, jefaturasRes, titularesRes] = await Promise.all([
         supabase
@@ -620,15 +631,18 @@ export async function renovarResolucionCOCODE(payload: {
           .from("cocode_periodo_historico_puestos")
           .insert(historicosToInsert);
       }
+    }
 
-      // Marcar periodo previo como inactivo
+    if (periodosPrevios.length > 0) {
       await supabase
         .from("cocode_periodos")
         .update({ activo: false, updated_at: new Date().toISOString() })
-        .eq("id", periodoPrevio.id);
+        .eq("comunidad_id", payload.comunidadId)
+        .eq("municipio_id", municipioId)
+        .eq("activo", true);
     }
 
-    // 4. Crear nuevo periodo activo con arreglo de archivos
+    // 3. Crear nuevo periodo activo con arreglo de archivos
     const nowIso = new Date().toISOString();
     const archivosObj = (payload.archivos ?? []).map((a, idx) => ({
       id: `${Date.now()}_${idx}`,
@@ -642,18 +656,22 @@ export async function renovarResolucionCOCODE(payload: {
       archivos: archivosObj,
     };
 
-    const { error: insertError } = await supabase.from("cocode_periodos").insert({
-      comunidad_id: payload.comunidadId,
-      municipio_id: municipioId,
-      resolucion: resolucionJson,
-      fecha_emision: payload.fechaEmision || null,
-      fecha_vencimiento: payload.fechaVencimiento,
-      activo: true,
-    });
+    const { data: insertedRow, error: insertError } = await supabase
+      .from("cocode_periodos")
+      .insert({
+        comunidad_id: payload.comunidadId,
+        municipio_id: municipioId,
+        resolucion: resolucionJson,
+        fecha_emision: payload.fechaEmision || null,
+        fecha_vencimiento: payload.fechaVencimiento,
+        activo: true,
+      })
+      .select("*")
+      .single();
 
-    if (insertError) return { success: false, error: "INSERT_FAILED" };
+    if (insertError || !insertedRow) return { success: false, error: "INSERT_FAILED" };
 
-    // 5. Si se indicó desasignar personas de los puestos para la nueva directiva
+    // 4. Si se indicó desasignar personas de los puestos para la nueva directiva
     if (payload.limpiarPuestosActuales && depto?.id) {
       const { data: puestosCom } = await supabase
         .from("puestos")
@@ -669,7 +687,11 @@ export async function renovarResolucionCOCODE(payload: {
       }
     }
 
-    return { success: true, error: null };
+    return {
+      success: true,
+      error: null,
+      data: formatearPeriodo(insertedRow as Record<string, unknown>),
+    };
   } catch {
     return { success: false, error: "RENOVAR_FAILED" };
   }
@@ -681,7 +703,7 @@ export async function editarResolucionCOCODE(payload: {
   archivos: Array<{ id?: string; nombre: string; file_path: string }>;
   fechaEmision: string | null;
   fechaVencimiento: string;
-}): Promise<ActionResult> {
+}): Promise<ResolucionMutationResult> {
   try {
     const { supabase, municipioId, error } = await requireAdmin();
     if (error || !supabase) return { success: false, error };
@@ -699,7 +721,7 @@ export async function editarResolucionCOCODE(payload: {
       archivos: archivosObj,
     };
 
-    const { error: updateError } = await supabase
+    const { data: updatedRow, error: updateError } = await supabase
       .from("cocode_periodos")
       .update({
         resolucion: resolucionJson,
@@ -708,11 +730,17 @@ export async function editarResolucionCOCODE(payload: {
         updated_at: nowIso,
       })
       .eq("id", payload.periodoId)
-      .eq("municipio_id", municipioId);
+      .eq("municipio_id", municipioId)
+      .select("*")
+      .single();
 
-    if (updateError) return { success: false, error: "UPDATE_FAILED" };
+    if (updateError || !updatedRow) return { success: false, error: "UPDATE_FAILED" };
 
-    return { success: true, error: null };
+    return {
+      success: true,
+      error: null,
+      data: formatearPeriodo(updatedRow as Record<string, unknown>),
+    };
   } catch {
     return { success: false, error: "EDITAR_FAILED" };
   }
